@@ -8,26 +8,52 @@ import androidx.lifecycle.viewModelScope
 import com.fatih.photoeditor.data.GalleryAccess
 import com.fatih.photoeditor.data.GalleryPhoto
 import com.fatih.photoeditor.data.GalleryRepository
+import com.fatih.photoeditor.domain.AdjustParam
+import com.fatih.photoeditor.domain.Adjustments
 import com.fatih.photoeditor.domain.AspectOption
+import com.fatih.photoeditor.domain.ColorGrade
 import com.fatih.photoeditor.domain.CropMath
 import com.fatih.photoeditor.domain.CropRect
+import com.fatih.photoeditor.domain.CurveChannel
 import com.fatih.photoeditor.domain.EditParams
 import com.fatih.photoeditor.domain.HistoryState
+import com.fatih.photoeditor.domain.HslBand
+import com.fatih.photoeditor.domain.HslMode
+import com.fatih.photoeditor.domain.TonalRange
+import com.fatih.photoeditor.engine.AdjustmentEngine
+import com.fatih.photoeditor.engine.BuiltInLuts
+import com.fatih.photoeditor.engine.CubeParser
 import com.fatih.photoeditor.engine.ImageLoader
 import com.fatih.photoeditor.engine.ImageProcessor
+import com.fatih.photoeditor.engine.Lut3D
 import com.fatih.photoeditor.export.ExportEngine
 import com.fatih.photoeditor.export.ExportFormat
 import com.fatih.photoeditor.export.ExportState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
+import kotlin.math.roundToInt
 
 enum class Screen { HOME, GALLERY, EDITOR }
+
+enum class EditorTab { EDIT, ADJUST, COLOR }
+
+enum class ColorSection(val label: String) {
+    HSL("HSL"), CURVES("Curves"), WHEELS("Wheels"), BALANCE("Balance"), LUT("LUT")
+}
+
+data class LutEntry(val id: String, val name: String)
+
+private data class RenderRequest(val base: Bitmap?, val params: EditParams, val lut: Lut3D?)
 
 data class EditorUiState(
     val screen: Screen = Screen.HOME,
@@ -48,8 +74,22 @@ data class EditorUiState(
     val cropAspect: AspectOption = AspectOption.FREE,
     val export: ExportState = ExportState.Hidden,
     val confirmExit: Boolean = false,
+    val tab: EditorTab = EditorTab.EDIT,
+    val selectedParam: AdjustParam = AdjustParam.EXPOSURE,
+    val colorSection: ColorSection = ColorSection.HSL,
+    val hslBand: HslBand = HslBand.RED,
+    val hslMode: HslMode = HslMode.HUE,
+    val curveChannel: CurveChannel = CurveChannel.RGB,
+    val wheelRange: TonalRange = TonalRange.SHADOWS,
+    val luts: List<LutEntry> = BuiltInLuts.all.map { LutEntry(it.id, it.name) },
+    /** Params being changed by a slider/gesture that is still in progress (not yet in history). */
+    val liveParams: EditParams? = null,
+    /** Adjusted/graded version of [preview] (null = no pixel edits, show [preview]). */
+    val adjusted: Bitmap? = null,
 ) {
     val params: EditParams get() = history.present
+    val effectiveParams: EditParams get() = liveParams ?: params
+    val effectiveAdjust: Adjustments get() = effectiveParams.adjust
     val hasUnsavedEdits: Boolean get() = params != (savedParams ?: EditParams())
 }
 
@@ -61,6 +101,57 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Down-sampled, EXIF-corrected preview source. The original file is never modified. */
     private var source: Bitmap? = null
+
+    /** Small copy of the oriented preview used for fast slider feedback. */
+    private var proxy: Bitmap? = null
+    private val renderRequests = MutableStateFlow(RenderRequest(null, EditParams(), null))
+    private val lutLibrary = HashMap<String, Lut3D>()
+
+    init {
+        viewModelScope.launch(Dispatchers.Default) {
+            renderRequests.collectLatest { render(it) }
+        }
+    }
+
+    // ---------- rendering ----------
+    private suspend fun render(req: RenderRequest) {
+        val base = req.base
+        if (base == null || !req.params.hasPixelEdits) {
+            _state.update { if (it.adjusted == null) it else it.copy(adjusted = null) }
+            return
+        }
+        val job = currentCoroutineContext()[Job]
+        val out = try {
+            AdjustmentEngine.apply(base, req.params.adjust, req.params.grade, req.lut) { job?.isActive == false }
+        } catch (e: OutOfMemoryError) {
+            null
+        }
+        if (out != null && job?.isActive != false) _state.update { it.copy(adjusted = out) }
+    }
+
+    private fun makeProxy(b: Bitmap): Bitmap {
+        val m = maxOf(b.width, b.height)
+        if (m <= PROXY_MAX_SIDE) return b
+        val k = PROXY_MAX_SIDE.toFloat() / m
+        return Bitmap.createScaledBitmap(
+            b, (b.width * k).roundToInt().coerceAtLeast(1), (b.height * k).roundToInt().coerceAtLeast(1), true,
+        )
+    }
+
+    private fun lutFor(id: String?): Lut3D? {
+        if (id == null) return null
+        lutLibrary[id]?.let { return it }
+        val created = BuiltInLuts.create(id) ?: return null
+        lutLibrary[id] = created
+        return created
+    }
+
+    private fun requestRender(full: Boolean) {
+        val s = _state.value
+        val base = if (full) s.preview else (proxy ?: s.preview)
+        val p = s.effectiveParams
+        renderRequests.value = RenderRequest(base, p, lutFor(p.grade.lutId))
+    }
 
     // ---------- navigation ----------
     fun navigate(screen: Screen) = _state.update { it.copy(screen = screen) }
@@ -81,11 +172,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun closeEditor() {
         source = null
+        proxy = null
+        renderRequests.value = RenderRequest(null, EditParams(), null)
         _state.update {
             it.copy(
                 screen = Screen.HOME, preview = null, sourceUri = null, cropMode = false,
                 confirmExit = false, export = ExportState.Hidden, savedParams = null,
                 history = HistoryState(present = EditParams()),
+                adjusted = null, liveParams = null, tab = EditorTab.EDIT,
             )
         }
     }
@@ -117,6 +211,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     ImageLoader.load(app, uri, PREVIEW_MAX_SIDE) to (name ?: ImageLoader.displayName(app, uri))
                 }
                 source = loaded.bitmap
+                proxy = makeProxy(loaded.bitmap)
                 _state.update {
                     it.copy(
                         loading = false, screen = Screen.EDITOR, sourceUri = uri, photoName = displayName,
@@ -124,8 +219,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         history = HistoryState(present = EditParams()), savedParams = null,
                         cropMode = false, cropDraft = CropRect.FULL, cropAspect = AspectOption.FREE,
                         export = ExportState.Hidden, confirmExit = false,
+                        adjusted = null, liveParams = null, tab = EditorTab.EDIT,
+                        selectedParam = AdjustParam.EXPOSURE,
                     )
                 }
+                requestRender(full = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -154,14 +252,87 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val s = _state.value
         if (history === s.history) return
         try {
-            val preview = if (s.history.present.orientation == history.present.orientation) {
-                s.preview
-            } else {
-                source?.let { ImageProcessor.orient(it, history.present) }
-            }
-            _state.value = s.copy(history = history, preview = preview)
+            val orientChanged = s.history.present.orientation != history.present.orientation
+            val preview = if (!orientChanged) s.preview else source?.let { ImageProcessor.orient(it, history.present) }
+            if (orientChanged) proxy = preview?.let { makeProxy(it) }
+            _state.value = s.copy(
+                history = history,
+                preview = preview,
+                liveParams = null,
+                adjusted = if (orientChanged) null else s.adjusted,
+            )
+            requestRender(full = true)
         } catch (e: OutOfMemoryError) {
             showMessage("Not enough memory to update the preview.")
+        }
+    }
+
+    // ---------- generic live editing ----------
+    /** Live change: previews on a small proxy; history is untouched until [commitLive]. */
+    fun updateLive(transform: (EditParams) -> EditParams) {
+        val cur = _state.value.effectiveParams
+        val next = transform(cur)
+        if (next == cur) return
+        _state.update { it.copy(liveParams = next) }
+        requestRender(full = false)
+    }
+
+    fun updateGrade(transform: (ColorGrade) -> ColorGrade) = updateLive { it.copy(grade = transform(it.grade)) }
+
+    fun commitLive() {
+        val s = _state.value
+        val live = s.liveParams ?: return
+        val h = s.history.push(live)
+        if (h === s.history) {
+            _state.update { it.copy(liveParams = null) }
+            requestRender(full = true)
+        } else {
+            applyHistory(h)
+        }
+    }
+
+    /** Immediate, single-step change (buttons, resets, LUT choice). */
+    fun applyNow(transform: (EditParams) -> EditParams) = commit(transform(_state.value.params))
+
+    // ---------- Stage 2: adjustments ----------
+    fun selectTab(tab: EditorTab) = _state.update { it.copy(tab = tab) }
+    fun selectParam(param: AdjustParam) = _state.update { it.copy(selectedParam = param) }
+
+    fun setAdjustment(param: AdjustParam, value: Float) {
+        val v = value.roundToInt().coerceIn(-100, 100).toFloat()
+        updateLive { it.copy(adjust = it.adjust.with(param, v)) }
+    }
+
+    fun commitAdjustment() = commitLive()
+
+    fun resetParam(param: AdjustParam) = applyNow { it.copy(adjust = it.adjust.with(param, 0f)) }
+
+    // ---------- Stage 3: color grading ----------
+    fun selectColorSection(s: ColorSection) = _state.update { it.copy(colorSection = s) }
+    fun selectHslBand(b: HslBand) = _state.update { it.copy(hslBand = b) }
+    fun selectHslMode(m: HslMode) = _state.update { it.copy(hslMode = m) }
+    fun selectCurveChannel(c: CurveChannel) = _state.update { it.copy(curveChannel = c) }
+    fun selectWheelRange(r: TonalRange) = _state.update { it.copy(wheelRange = r) }
+
+    fun importLut(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val (name, lut) = withContext(Dispatchers.IO) {
+                    val bytes = app.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IOException("Cannot open file")
+                    if (bytes.size > MAX_LUT_BYTES) throw IOException("LUT file is too large")
+                    ImageLoader.displayName(app, uri).removeSuffix(".cube") to CubeParser.parse(String(bytes))
+                }
+                val id = "import:${_state.value.luts.size}:$name"
+                lutLibrary[id] = lut
+                _state.update { it.copy(luts = it.luts + LutEntry(id, name)) }
+                applyNow { it.copy(grade = it.grade.copy(lutId = id, lutIntensity = 100f)) }
+                showMessage("LUT “$name” imported")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                showMessage("Cannot import LUT: ${e.message ?: "invalid file"}")
+            }
         }
     }
 
@@ -201,11 +372,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val uri = s.sourceUri ?: return
         if (s.export is ExportState.Working) return
         val params = s.params
+        val lut = lutFor(params.grade.lutId)
         _state.update { it.copy(export = ExportState.Working(0f)) }
         viewModelScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    ExportEngine.export(app, uri, params, format, quality) { p ->
+                    ExportEngine.export(app, uri, params, lut, format, quality) { p ->
                         _state.update { st ->
                             if (st.export is ExportState.Working) st.copy(export = ExportState.Working(p)) else st
                         }
@@ -224,5 +396,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     companion object {
         private const val PREVIEW_MAX_SIDE = 2048
+        private const val PROXY_MAX_SIDE = 1024
+        private const val MAX_LUT_BYTES = 40 * 1024 * 1024
     }
 }

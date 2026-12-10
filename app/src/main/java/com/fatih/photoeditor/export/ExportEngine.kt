@@ -10,8 +10,12 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import com.fatih.photoeditor.domain.EditParams
+import com.fatih.photoeditor.engine.AdjustmentEngine
+import com.fatih.photoeditor.engine.AdjustmentPlan
+import com.fatih.photoeditor.engine.AdjustmentEngine
 import com.fatih.photoeditor.engine.ImageLoader
 import com.fatih.photoeditor.engine.ImageProcessor
+import com.fatih.photoeditor.engine.Lut3D
 import java.io.File
 import java.io.IOException
 import java.text.SimpleDateFormat
@@ -46,6 +50,7 @@ object ExportEngine {
         context: Context,
         sourceUri: Uri,
         params: EditParams,
+        lut: Lut3D?,
         format: ExportFormat,
         quality: Int,
         onProgress: (Float) -> Unit,
@@ -55,8 +60,23 @@ object ExportEngine {
         onProgress(0.35f)
         var bitmap = ImageProcessor.render(loaded.bitmap, params)
         if (bitmap !== loaded.bitmap) loaded.bitmap.recycle()
-        onProgress(0.6f)
+        onProgress(0.45f)
         try {
+            if (params.hasPixelEdits) {
+                val adjusted = AdjustmentEngine.apply(bitmap, params.adjust, params.grade, lut)
+                    ?: throw IOException("Adjustment cancelled")
+                if (adjusted !== bitmap) {
+                    bitmap.recycle()
+                    bitmap = adjusted
+                }
+            }
+            onProgress(0.6f)
+            if (!params.adjustments.isDefault) {
+                val adjusted = AdjustmentEngine.applyToNewBitmap(bitmap, AdjustmentPlan(params.adjustments))
+                bitmap.recycle()
+                bitmap = adjusted
+            }
+            onProgress(0.65f)
             if (format == ExportFormat.JPEG && bitmap.hasAlpha()) {
                 val flat = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
                 Canvas(flat).apply {

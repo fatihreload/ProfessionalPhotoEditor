@@ -1,5 +1,39 @@
 # Changelog
 
+## Stage 3 – Advanced Color Grading (0.3.0-stage3)
+
+Added
+- New **Color** tab with five sections:
+  - **HSL**: hue / saturation / luminance for 8 color bands (smooth interpolation between band centers, grays untouched).
+  - **RGB Curves**: master + R/G/B monotone-cubic curves; drag points, tap to add, double-tap to remove, per-curve reset.
+  - **Color Wheels**: shadows / midtones / highlights tint (hue + amount).
+  - **Color Balance**: Cyan–Red, Magenta–Green, Yellow–Blue per tonal range.
+  - **LUT**: import `.cube` 3D LUTs, 4 built-in looks, intensity slider, trilinear sampling.
+- Pipeline order: tone LUT (+curves) -> saturation/vibrance -> HSL -> wheels/balance -> 3D LUT. Same code path for preview and export.
+- `EditParams.grade` (non-destructive), included in undo/redo/reset and export.
+- Tests: GradingTest (HSL, wheels, balance, curves, LUT, .cube parser), ColorGradeTest.
+
+Changed
+- ViewModel uses a generic live-edit mechanism (`updateLive` / `commitLive`) shared by all sliders and gestures.
+- Editor panel scrolls (max 320dp in portrait); landscape side panel is 270dp on the Color tab.
+
+Notes
+- Imported LUTs live in memory for the current session (project persistence comes later).
+
+## Stage 2 – Professional Adjustments (0.2.0-stage2)
+
+Added
+- Adjust tab with Exposure, Brightness, Contrast, Highlights, Shadows, Whites, Blacks, Temperature, Tint, Saturation, Vibrance (-100..100).
+- Live preview: sliders render on a 1024px proxy while dragging, then re-render at full preview quality on release (previous renders are cancelled).
+- Each slider release is one undo step; tap the value to reset a single slider; Reset restores everything.
+- Adjustments stored in `EditParams.adjust` (non-destructive) and applied at export on the cropped result, in row bands to save memory.
+- Engine: `AdjustmentMath` (pure, per-channel LUTs + saturation/vibrance pass, parallel rows) and `AdjustmentEngine` (Bitmap wrapper).
+- Tests: AdjustmentMathTest, AdjustmentsTest.
+
+Changed
+- PhotoCanvas no longer resets zoom when the displayed bitmap changes (only on rotate/flip/crop).
+- Landscape side panel widens to 200dp on the Adjust tab.
+
 ## Stage 1 – Core Photo Editor (0.1.0-stage1)
 
 Added

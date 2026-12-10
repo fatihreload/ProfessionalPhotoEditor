@@ -4,16 +4,19 @@ data class Orientation(val turns: Int = 0, val flipH: Boolean = false, val flipV
 
 /**
  * Non-destructive edit description. The original photo is never modified;
- * transform = rotate (clockwise quarter turns) -> flips -> crop.
+ * pipeline = rotate (clockwise quarter turns) -> flips -> crop -> tonal/color adjustments -> color grading.
  */
 data class EditParams(
     val rotationTurns: Int = 0,
     val flipH: Boolean = false,
     val flipV: Boolean = false,
     val crop: CropRect = CropRect.FULL,
+    val adjust: Adjustments = Adjustments(),
+    val grade: ColorGrade = ColorGrade(),
 ) {
     val orientation: Orientation get() = Orientation(rotationTurns, flipH, flipV)
-    val isDefault: Boolean get() = orientation == Orientation() && crop.isFull
+    val isDefault: Boolean get() = orientation == Orientation() && crop.isFull && adjust.isNeutral && grade.isNeutral
+    val hasPixelEdits: Boolean get() = !adjust.isNeutral || !grade.isNeutral
 
     /** Rotation in display space. Flips swap axes because R90 o Fh == Fv o R90. */
     fun rotated(clockwise: Boolean) = copy(

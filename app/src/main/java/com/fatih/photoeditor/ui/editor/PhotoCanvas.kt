@@ -86,6 +86,7 @@ fun PhotoCanvas(
     bitmap: Bitmap,
     crop: CropRect,
     cropMode: Boolean,
+    resetKey: Any,
     cropDraft: CropRect,
     aspect: Float?,
     onCropDraftChange: (CropRect) -> Unit,
@@ -95,7 +96,7 @@ fun PhotoCanvas(
     var zoom by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
-    LaunchedEffect(bitmap, crop, cropMode) {
+    LaunchedEffect(resetKey, crop, cropMode) {
         zoom = 1f
         pan = Offset.Zero
     }
