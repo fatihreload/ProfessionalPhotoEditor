@@ -11,8 +11,6 @@ import android.os.Environment
 import android.provider.MediaStore
 import com.fatih.photoeditor.domain.EditParams
 import com.fatih.photoeditor.engine.AdjustmentEngine
-import com.fatih.photoeditor.engine.AdjustmentPlan
-import com.fatih.photoeditor.engine.AdjustmentEngine
 import com.fatih.photoeditor.engine.ImageLoader
 import com.fatih.photoeditor.engine.ImageProcessor
 import com.fatih.photoeditor.engine.Lut3D
@@ -71,11 +69,6 @@ object ExportEngine {
                 }
             }
             onProgress(0.6f)
-            if (!params.adjustments.isDefault) {
-                val adjusted = AdjustmentEngine.applyToNewBitmap(bitmap, AdjustmentPlan(params.adjustments))
-                bitmap.recycle()
-                bitmap = adjusted
-            }
             onProgress(0.65f)
             if (format == ExportFormat.JPEG && bitmap.hasAlpha()) {
                 val flat = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
