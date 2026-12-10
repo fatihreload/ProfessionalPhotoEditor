@@ -97,8 +97,8 @@ class GradingTest {
         val pts = listOf(CurvePoint(0f, 0.1f), CurvePoint(0.3f, 0.6f), CurvePoint(0.7f, 0.65f), CurvePoint(1f, 0.9f))
         val lut = CurveMath.buildLut(pts)
         for (i in 1..255) assertTrue(lut[i] >= lut[i - 1])
-        assertEquals(26, lut[0], 1)
-        assertEquals(230, lut[255], 1)
+        assertTrue(abs(lut[0] - 26) <= 1)
+        assertTrue(abs(lut[255] - 230) <= 1)
     }
 
     @Test
