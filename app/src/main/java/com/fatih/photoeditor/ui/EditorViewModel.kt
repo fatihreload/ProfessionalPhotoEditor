@@ -227,7 +227,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                _state.update { it.copy(loading = false, message = "Unable to open this image. Try a JPEG, PNG or WebP photo.") }
+                _state.update { it.copy(loading = false, message = "Unable to open image: ${e.message ?: "unsupported format or inaccessible file"}") }
             }
         }
     }

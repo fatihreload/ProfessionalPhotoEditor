@@ -1,3 +1,9 @@
+## 0.3.1 - Gallery import compatibility
+- Expanded the in-app gallery to include all image MIME types indexed by Android MediaStore, not only JPEG/PNG/WebP.
+- Added Android ImageDecoder support (Android 9+) for HEIF/HEIC/AVIF and other OS-supported image formats, with BitmapFactory fallback for Android 8 and provider compatibility.
+- Kept EXIF orientation handling for the legacy decoder and retained memory-aware preview downsampling.
+- Improved the import error message so the underlying decoding/access problem is visible.
+
 # Changelog
 
 ## Stage 3 – Advanced Color Grading (0.3.0-stage3)
