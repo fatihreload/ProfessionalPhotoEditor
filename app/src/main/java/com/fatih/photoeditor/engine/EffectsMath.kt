@@ -85,7 +85,7 @@ object EffectsMath {
                     IntStream.range(0, h).parallel().forEach { y ->
                         for (i in y * w until (y + 1) * w) {
                             val dark = (chanBlur[i].toInt() and 0xFF) / 255f
-                            val t = max(0.25f, 1f - 0.9f * d * dark / 0.95f)
+                            val t = max(0.25f, 1f - 1.0f * d * dark / 0.95f)
                             val p = px[i]
                             var out = p and -16777216
                             for (c in 0..2) {
