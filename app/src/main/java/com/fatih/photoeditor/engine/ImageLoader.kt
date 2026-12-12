@@ -40,6 +40,7 @@ object ImageLoader {
                 val opts = BitmapFactory.Options().apply {
                     inSampleSize = sample
                     inPreferredConfig = Bitmap.Config.ARGB_8888
+                    inMutable = true
                 }
                 val raw = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
                     ?: throw IOException("Cannot decode image")

@@ -2,6 +2,8 @@ package com.fatih.photoeditor.ui
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.graphics.PointF
+import android.media.FaceDetector
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -20,6 +22,11 @@ import com.fatih.photoeditor.domain.EffectParam
 import com.fatih.photoeditor.domain.HistoryState
 import com.fatih.photoeditor.domain.HslBand
 import com.fatih.photoeditor.domain.HslMode
+import com.fatih.photoeditor.domain.Orientation
+import com.fatih.photoeditor.domain.Retouch
+import com.fatih.photoeditor.domain.RetouchOp
+import com.fatih.photoeditor.domain.RetouchPoint
+import com.fatih.photoeditor.domain.RetouchTool
 import com.fatih.photoeditor.domain.TonalRange
 import com.fatih.photoeditor.engine.AdjustmentEngine
 import com.fatih.photoeditor.engine.BuiltInLuts
@@ -28,6 +35,7 @@ import com.fatih.photoeditor.engine.Filters
 import com.fatih.photoeditor.engine.ImageLoader
 import com.fatih.photoeditor.engine.ImageProcessor
 import com.fatih.photoeditor.engine.Lut3D
+import com.fatih.photoeditor.engine.RetouchEngine
 import com.fatih.photoeditor.export.ExportEngine
 import com.fatih.photoeditor.export.ExportFormat
 import com.fatih.photoeditor.export.ExportState
@@ -44,11 +52,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 enum class Screen { HOME, GALLERY, EDITOR }
 
-enum class EditorTab { EDIT, ADJUST, COLOR, FILTERS, EFFECTS }
+enum class EditorTab { EDIT, ADJUST, COLOR, FILTERS, EFFECTS, RETOUCH }
 
 enum class ColorSection(val label: String) {
     HSL("HSL"), CURVES("Curves"), WHEELS("Wheels"), BALANCE("Balance"), LUT("LUT")
@@ -85,6 +95,13 @@ data class EditorUiState(
     val curveChannel: CurveChannel = CurveChannel.RGB,
     val wheelRange: TonalRange = TonalRange.SHADOWS,
     val selectedEffect: EffectParam = EffectParam.CLARITY,
+    val retouchTool: RetouchTool = RetouchTool.SMOOTH,
+    val brushPercent: Float = RetouchTool.SMOOTH.defaultPercent,
+    val brushStrength: Float = RetouchTool.SMOOTH.defaultStrength,
+    val pickingSource: Boolean = false,
+    /** Clone/heal source point and the aligned offset, both in source-image space. */
+    val cloneSource: RetouchPoint? = null,
+    val cloneOffset: RetouchPoint? = null,
     /** Small preview per filter id ("none" = original) for the filter strip. */
     val filterThumbs: Map<String, Bitmap> = emptyMap(),
     val luts: List<LutEntry> = BuiltInLuts.all.map { LutEntry(it.id, it.name) },
@@ -107,6 +124,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Down-sampled, EXIF-corrected preview source. The original file is never modified. */
     private var source: Bitmap? = null
+
+    /** [source] with all retouch strokes applied (null = no retouch). Orientation/filters are applied on top. */
+    private var retouched: Bitmap? = null
+    private var retouchJob: Job? = null
 
     /** Small copy of the oriented preview used for fast slider feedback. */
     private var proxy: Bitmap? = null
@@ -177,6 +198,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun dismissExitConfirm() = _state.update { it.copy(confirmExit = false) }
 
     fun closeEditor() {
+        retouchJob?.cancel()
+        retouched = null
         source = null
         proxy = null
         renderRequests.value = RenderRequest(null, EditParams(), null)
@@ -186,6 +209,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 confirmExit = false, export = ExportState.Hidden, savedParams = null,
                 history = HistoryState(present = EditParams()),
                 adjusted = null, liveParams = null, tab = EditorTab.EDIT, filterThumbs = emptyMap(),
+                pickingSource = false, cloneSource = null, cloneOffset = null,
             )
         }
     }
@@ -216,6 +240,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val (loaded, displayName) = withContext(Dispatchers.IO) {
                     ImageLoader.load(app, uri, PREVIEW_MAX_SIDE) to (name ?: ImageLoader.displayName(app, uri))
                 }
+                retouchJob?.cancel()
+                retouched = null
                 source = loaded.bitmap
                 proxy = makeProxy(loaded.bitmap)
                 _state.update {
@@ -227,6 +253,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         export = ExportState.Hidden, confirmExit = false,
                         adjusted = null, liveParams = null, tab = EditorTab.EDIT,
                         selectedParam = AdjustParam.EXPOSURE,
+                        pickingSource = false, cloneSource = null, cloneOffset = null,
                     )
                 }
                 requestRender(full = true)
@@ -260,7 +287,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (history === s.history) return
         try {
             val orientChanged = s.history.present.orientation != history.present.orientation
-            val preview = if (!orientChanged) s.preview else source?.let { ImageProcessor.orient(it, history.present) }
+            val retouchChanged = s.history.present.retouch != history.present.retouch
+            val preview = if (!orientChanged) s.preview else (retouched ?: source)?.let { ImageProcessor.orient(it, history.present) }
             if (orientChanged) proxy = preview?.let { makeProxy(it) }
             _state.value = s.copy(
                 history = history,
@@ -270,6 +298,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             )
             requestRender(full = true)
             if (orientChanged) rebuildThumbs()
+            if (retouchChanged) rebuildRetouch()
         } catch (e: OutOfMemoryError) {
             showMessage("Not enough memory to update the preview.")
         }
@@ -381,6 +410,160 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // ---------- Stage 5: retouch ----------
+    fun selectRetouchTool(t: RetouchTool) = _state.update {
+        it.copy(retouchTool = t, brushPercent = t.defaultPercent, brushStrength = t.defaultStrength, pickingSource = false)
+    }
+
+    fun setBrushPercent(v: Float) = _state.update { it.copy(brushPercent = v.coerceIn(0.5f, 15f)) }
+    fun setBrushStrength(v: Float) = _state.update { it.copy(brushStrength = v.coerceIn(0f, 100f)) }
+    fun togglePickSource() = _state.update { it.copy(pickingSource = !it.pickingSource) }
+
+    /** [x],[y]: normalized position in the displayed (oriented) image. */
+    fun pickSource(x: Float, y: Float) {
+        val (sx, sy) = _state.value.params.orientation.toSource(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f))
+        _state.update { it.copy(cloneSource = RetouchPoint(sx, sy), cloneOffset = null, pickingSource = false) }
+    }
+
+    /** [points]: normalized positions in the displayed (oriented) image. */
+    fun commitStroke(points: List<Pair<Float, Float>>) {
+        val s = _state.value
+        if (points.isEmpty() || s.preview == null) return
+        val tool = s.retouchTool
+        val o = s.params.orientation
+        var src = points.map {
+            val (x, y) = o.toSource(it.first.coerceIn(0f, 1f), it.second.coerceIn(0f, 1f))
+            RetouchPoint(x, y)
+        }
+        if (src.size > MAX_STROKE_POINTS) {
+            val step = src.size.toFloat() / MAX_STROKE_POINTS
+            src = List(MAX_STROKE_POINTS) { src[(it * step).toInt()] } + src.last()
+        }
+        var offset = s.cloneOffset
+        if (tool.needsSource) {
+            val cs = s.cloneSource
+            if (cs == null) {
+                showMessage("Tap “Set source”, then tap the area you want to copy from.")
+                return
+            }
+            if (offset == null) {
+                offset = RetouchPoint(cs.x - src.first().x, cs.y - src.first().y)
+                _state.update { it.copy(cloneOffset = offset) }
+            }
+        }
+        val op = RetouchOp(
+            tool = tool,
+            points = src,
+            radius = s.brushPercent / 100f,
+            strength = s.brushStrength,
+            offsetX = offset?.x ?: 0f,
+            offsetY = offset?.y ?: 0f,
+        )
+        applyNow { it.copy(retouch = Retouch(it.retouch.ops + op)) }
+    }
+
+    fun clearRetouch() = applyNow { it.copy(retouch = Retouch()) }
+
+    /** Rebuilds [retouched] from the stroke list in the background, then refreshes preview and renders. */
+    private fun rebuildRetouch() {
+        val src = source ?: return
+        retouchJob?.cancel()
+        val ops = _state.value.params.retouch.ops
+        retouchJob = viewModelScope.launch {
+            try {
+                val out = withContext(Dispatchers.Default) {
+                    val job = currentCoroutineContext()[Job]
+                    if (ops.isEmpty()) src else RetouchEngine.apply(src, ops) { job?.isActive == false }
+                }
+                ensureActive()
+                if (out == null) return@launch
+                retouched = if (out === src) null else out
+                val st = _state.value
+                val preview = ImageProcessor.orient(out, st.params)
+                proxy = makeProxy(preview)
+                _state.update { it.copy(preview = preview, adjusted = null) }
+                requestRender(full = true)
+                rebuildThumbs()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                showMessage("Retouch failed: ${e.message ?: "not enough memory"}")
+            }
+        }
+    }
+
+    /** Detects upright faces on the displayed image and adds skin smoothing + eye enhancement strokes. */
+    fun autoFace() {
+        val s = _state.value
+        val bmp = s.preview ?: return
+        val o = s.params.orientation
+        viewModelScope.launch {
+            val ops = try {
+                withContext(Dispatchers.Default) { detectFaceOps(bmp, o) }
+            } catch (e: Throwable) {
+                emptyList()
+            }
+            if (ops.isEmpty()) {
+                showMessage("No upright face found. Paint over the area manually.")
+            } else {
+                applyNow { it.copy(retouch = Retouch(it.retouch.ops + ops)) }
+                showMessage("Face retouch applied")
+            }
+        }
+    }
+
+    private fun detectFaceOps(bmp: Bitmap, o: Orientation): List<RetouchOp> {
+        val k = minOf(1f, 640f / max(bmp.width, bmp.height))
+        var w = (bmp.width * k).roundToInt().coerceAtLeast(2)
+        if (w % 2 == 1) w -= 1
+        val h = (bmp.height * k).roundToInt().coerceAtLeast(2)
+        val small = Bitmap.createScaledBitmap(bmp, w, h, true)
+        val rgb = small.copy(Bitmap.Config.RGB_565, false) ?: return emptyList()
+        val faces = arrayOfNulls<FaceDetector.Face>(4)
+        val count = FaceDetector(w, h, faces.size).findFaces(rgb, faces)
+        val side = max(w, h).toFloat()
+        val ops = ArrayList<RetouchOp>()
+
+        fun pt(px: Float, py: Float): RetouchPoint {
+            val (x, y) = o.toSource((px / w).coerceIn(0f, 1f), (py / h).coerceIn(0f, 1f))
+            return RetouchPoint(x, y)
+        }
+
+        for (i in 0 until count) {
+            val f = faces[i] ?: continue
+            if (f.confidence() < 0.4f) continue
+            val mid = PointF()
+            f.getMidPoint(mid)
+            val d = f.eyesDistance()
+            if (d < 6f) continue
+            val cx = mid.x
+            val cy = mid.y + 0.55f * d
+            val hw = 1.35f * d
+            val hh = 1.8f * d
+            val pts = ArrayList<RetouchPoint>()
+            var row = 0
+            var yy = cy - hh
+            while (yy <= cy + hh) {
+                val t = (yy - cy) / hh
+                val half = hw * sqrt(max(0f, 1f - t * t))
+                if (half > 0.3f * d) {
+                    val a = pt(cx - half, yy)
+                    val b = pt(cx + half, yy)
+                    if (row % 2 == 0) { pts.add(a); pts.add(b) } else { pts.add(b); pts.add(a) }
+                    row++
+                }
+                yy += 0.55f * d
+            }
+            if (pts.isNotEmpty()) {
+                ops.add(RetouchOp(RetouchTool.SMOOTH, pts, radius = 0.6f * d / side, strength = 55f))
+            }
+            for (sign in floatArrayOf(-1f, 1f)) {
+                ops.add(RetouchOp(RetouchTool.EYES, listOf(pt(mid.x + sign * d / 2f, mid.y)), radius = 0.28f * d / side, strength = 50f))
+            }
+        }
+        return ops
+    }
+
     // ---------- crop ----------
     fun startCrop() = _state.update {
         it.copy(cropMode = true, cropDraft = it.params.crop, cropAspect = AspectOption.FREE)
@@ -444,5 +627,6 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         private const val PROXY_MAX_SIDE = 1024
         private const val THUMB_MAX_SIDE = 144
         private const val MAX_LUT_BYTES = 40 * 1024 * 1024
+        private const val MAX_STROKE_POINTS = 400
     }
 }

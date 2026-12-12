@@ -1,5 +1,23 @@
 # Changelog
 
+## Stage 5 – Professional Retouch (0.5.0-stage5)
+
+Added
+- **Retouch** tab with 9 brush tools: Skin smoothing, Wrinkle reduction, Acne removal, Blemish removal, Teeth whitening,
+  Eye enhancement, Clone stamp, Healing brush and Object eraser. Adjustable brush size and strength.
+- Full-image retouch canvas: one finger paints, two fingers pan/zoom (up to 10x), brush cursor, clone source marker.
+- **Auto face**: finds upright faces with the Android `FaceDetector` and adds skin smoothing + eye enhancement strokes.
+- Non-destructive: strokes are stored in source-image space (`EditParams.retouch`), so they survive rotate / flip / crop,
+  appear in undo / redo / reset and are re-applied at full resolution on export.
+- Engine: `RetouchMath` (pure; region-based, low memory) and `RetouchEngine`. Skin tools use edge-aware low-pass with a skin-tone
+  weight; acne/blemish pick the best-matching clean patch and color-match it; eraser inpaints by multigrid diffusion plus matched grain.
+- `Orientation.toOriented / toSource` for mapping between the displayed image and the source image.
+- Tests: RetouchMathTest, RetouchDomainTest.
+
+Known limits
+- Auto face only detects upright faces (rotate the photo first). Teeth/eye regions are painted manually.
+- Eraser is best for small objects; large objects need the generative fill planned for the AI stage.
+
 ## Stage 4 – Filters and Effects (0.4.0-stage4)
 
 Added

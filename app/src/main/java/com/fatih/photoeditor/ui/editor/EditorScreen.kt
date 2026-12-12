@@ -55,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -206,7 +207,22 @@ private fun Preview(state: EditorUiState, vm: EditorViewModel, outSize: Pair<Int
     ) {
         val bitmap = state.preview
         if (bitmap != null) {
-            PhotoCanvas(
+            if (state.tab == EditorTab.RETOUCH && !state.cropMode) {
+                val o = state.params.orientation
+                RetouchCanvas(
+                    bitmap = state.adjusted ?: bitmap,
+                    brushNorm = state.brushPercent / 100f,
+                    pickingSource = state.pickingSource,
+                    sourceMarker = state.cloneSource?.let { c ->
+                        val (x, y) = o.toOriented(c.x, c.y)
+                        Offset(x, y)
+                    },
+                    resetKey = o,
+                    onStroke = { pts -> vm.commitStroke(pts.map { it.x to it.y }) },
+                    onPickSource = { vm.pickSource(it.x, it.y) },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else PhotoCanvas(
                 bitmap = state.adjusted ?: bitmap,
                 resetKey = state.params.orientation,
                 crop = state.params.crop,
@@ -271,6 +287,7 @@ private fun ToolPanel(state: EditorUiState, vm: EditorViewModel, vertical: Boole
             EditorTab.COLOR -> ColorPanel(state, vm, vertical, onImportLut)
             EditorTab.FILTERS -> FiltersPanel(state, vm, vertical)
             EditorTab.EFFECTS -> EffectsPanel(state, vm, vertical)
+            EditorTab.RETOUCH -> RetouchPanel(state, vm, vertical)
         }
     }
 }
@@ -279,6 +296,7 @@ private fun panelWidth(state: EditorUiState) = when {
     state.cropMode -> 132.dp
     state.tab == EditorTab.ADJUST -> 200.dp
     state.tab == EditorTab.COLOR -> 270.dp
+    state.tab == EditorTab.RETOUCH -> 230.dp
     state.tab == EditorTab.FILTERS || state.tab == EditorTab.EFFECTS -> 200.dp
     else -> 132.dp
 }
@@ -291,6 +309,7 @@ private fun TabSwitch(tab: EditorTab, onSelect: (EditorTab) -> Unit, vertical: B
         EditorTab.COLOR to "Color",
         EditorTab.FILTERS to "Filters",
         EditorTab.EFFECTS to "Effects",
+        EditorTab.RETOUCH to "Retouch",
     )
 
     @Composable

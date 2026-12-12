@@ -14,6 +14,7 @@ import com.fatih.photoeditor.domain.EditParams
 import com.fatih.photoeditor.engine.AdjustmentEngine
 import com.fatih.photoeditor.engine.ImageLoader
 import com.fatih.photoeditor.engine.ImageProcessor
+import com.fatih.photoeditor.engine.RetouchEngine
 import com.fatih.photoeditor.engine.Lut3D
 import java.io.File
 import java.io.IOException
@@ -57,8 +58,18 @@ object ExportEngine {
         onProgress(0.05f)
         val loaded = ImageLoader.load(context, sourceUri, maxSide = null)
         onProgress(0.35f)
-        var bitmap = ImageProcessor.render(loaded.bitmap, params)
-        if (bitmap !== loaded.bitmap) loaded.bitmap.recycle()
+        var base = loaded.bitmap
+        if (!params.retouch.isNeutral) {
+            if (!base.isMutable) {
+                val copy = base.copy(Bitmap.Config.ARGB_8888, true) ?: throw IOException("Not enough memory to retouch")
+                base.recycle()
+                base = copy
+            }
+            RetouchEngine.applyInPlace(base, params.retouch.ops)
+        }
+        onProgress(0.25f)
+        var bitmap = ImageProcessor.render(base, params)
+        if (bitmap !== base) base.recycle()
         onProgress(0.45f)
         try {
             if (params.hasPixelEdits) {
