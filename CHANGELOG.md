@@ -84,3 +84,7 @@ Architecture
 - domain/ (pure Kotlin: EditParams, CropRect, HistoryState, CropMath)
 - engine/ (ImageLoader, ImageProcessor), data/ (gallery), export/ (ExportEngine), ui/ (Compose + ViewModel)
 - Preview uses a 2048px down-sampled bitmap; export decodes the original at full size only once.
+
+## Gallery image compatibility
+- Expanded MediaStore gallery discovery to include all image MIME types (including HEIF/HEIC and AVIF where available) instead of only JPEG, PNG, and WebP.
+- Added Android ImageDecoder fallback for image providers and formats that BitmapFactory cannot decode, while retaining BitmapFactory downsampling and EXIF handling for supported formats.
