@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import com.fatih.photoeditor.domain.CropRect
 import com.fatih.photoeditor.domain.EditParams
 import com.fatih.photoeditor.engine.AdjustmentEngine
 import com.fatih.photoeditor.engine.ImageLoader
@@ -61,7 +62,7 @@ object ExportEngine {
         onProgress(0.45f)
         try {
             if (params.hasPixelEdits) {
-                val adjusted = AdjustmentEngine.apply(bitmap, params.adjust, params.grade, lut)
+                val adjusted = AdjustmentEngine.apply(bitmap, params, lut, CropRect.FULL)
                     ?: throw IOException("Adjustment cancelled")
                 if (adjusted !== bitmap) {
                     bitmap.recycle()

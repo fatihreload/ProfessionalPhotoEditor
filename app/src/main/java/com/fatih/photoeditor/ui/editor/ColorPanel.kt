@@ -61,7 +61,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 @Composable
-private fun <T> ChipRow(vertical: Boolean, list: List<T>, key: (T) -> String, chip: @Composable (T, Modifier) -> Unit) {
+internal fun <T> ChipRow(vertical: Boolean, list: List<T>, key: (T) -> String, chip: @Composable (T, Modifier) -> Unit) {
     if (vertical) {
         list.forEach { chip(it, Modifier.fillMaxWidth()) }
     } else {
@@ -72,7 +72,7 @@ private fun <T> ChipRow(vertical: Boolean, list: List<T>, key: (T) -> String, ch
 }
 
 @Composable
-private fun LabeledSlider(
+internal fun LabeledSlider(
     label: String,
     value: Float,
     onChange: (Float) -> Unit,

@@ -22,7 +22,13 @@ import kotlin.math.pow
  */
 object AdjustmentMath {
 
-    class Plan(a: Adjustments, g: ColorGrade = ColorGrade(), lutData: Lut3D? = null) {
+    class Plan(
+        a: Adjustments,
+        g: ColorGrade = ColorGrade(),
+        lutData: Lut3D? = null,
+        filterLutData: Lut3D? = null,
+        filterMixValue: Float = 0f,
+    ) {
         val luts: Array<IntArray> = applyCurves(buildLuts(a), g)
         val saturation: Float = 1f + a.saturation / 100f
         val vibrance: Float = a.vibrance / 100f
@@ -40,7 +46,10 @@ object AdjustmentMath {
         val lut: Lut3D? = if (g.lutId != null && g.lutIntensity > 0f) lutData else null
         val lutMix: Float = g.lutIntensity / 100f
 
-        val needsPost: Boolean = hueTab != null || needsToning || lut != null
+        val filterLut: Lut3D? = if (filterMixValue > 0f) filterLutData else null
+        val filterMix: Float = filterMixValue
+
+        val needsPost: Boolean = hueTab != null || needsToning || lut != null || filterLut != null
     }
 
     private fun smoothstep(e0: Float, e1: Float, x: Float): Float {
@@ -171,6 +180,8 @@ object AdjustmentMath {
         val oH = plan.offHighs
         val lut = plan.lut
         val lutMix = plan.lutMix
+        val fLut = plan.filterLut
+        val fMix = plan.filterMix
         val inv = 1f / 255f
 
         IntStream.range(0, rows).parallel().forEach { row ->
@@ -236,6 +247,12 @@ object AdjustmentMath {
                         rf += (tmp[0] - rf) * lutMix
                         gf += (tmp[1] - gf) * lutMix
                         bf += (tmp[2] - bf) * lutMix
+                    }
+                    if (fLut != null) {
+                        fLut.sample(rf, gf, bf, tmp)
+                        rf += (tmp[0] - rf) * fMix
+                        gf += (tmp[1] - gf) * fMix
+                        bf += (tmp[2] - bf) * fMix
                     }
                     r = (rf * 255f + 0.5f).toInt().coerceIn(0, 255)
                     g = (gf * 255f + 0.5f).toInt().coerceIn(0, 255)

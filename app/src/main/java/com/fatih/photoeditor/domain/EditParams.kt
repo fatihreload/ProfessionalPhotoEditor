@@ -13,10 +13,15 @@ data class EditParams(
     val crop: CropRect = CropRect.FULL,
     val adjust: Adjustments = Adjustments(),
     val grade: ColorGrade = ColorGrade(),
+    val effects: Effects = Effects(),
+    val filterId: String? = null,
+    val filterIntensity: Float = 100f,
 ) {
     val orientation: Orientation get() = Orientation(rotationTurns, flipH, flipV)
-    val isDefault: Boolean get() = orientation == Orientation() && crop.isFull && adjust.isNeutral && grade.isNeutral
-    val hasPixelEdits: Boolean get() = !adjust.isNeutral || !grade.isNeutral
+    val isDefault: Boolean get() = orientation == Orientation() && crop.isFull && adjust.isNeutral && grade.isNeutral &&
+        effects.isNeutral && filterId == null
+    val hasPixelEdits: Boolean
+        get() = !adjust.isNeutral || !grade.isNeutral || !effects.isNeutral || filterId != null
 
     /** Rotation in display space. Flips swap axes because R90 o Fh == Fv o R90. */
     fun rotated(clockwise: Boolean) = copy(

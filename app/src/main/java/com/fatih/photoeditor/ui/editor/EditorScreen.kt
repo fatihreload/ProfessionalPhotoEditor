@@ -269,6 +269,8 @@ private fun ToolPanel(state: EditorUiState, vm: EditorViewModel, vertical: Boole
             EditorTab.EDIT -> TransformTools(vm, vertical)
             EditorTab.ADJUST -> AdjustPanel(state, vm, vertical)
             EditorTab.COLOR -> ColorPanel(state, vm, vertical, onImportLut)
+            EditorTab.FILTERS -> FiltersPanel(state, vm, vertical)
+            EditorTab.EFFECTS -> EffectsPanel(state, vm, vertical)
         }
     }
 }
@@ -277,12 +279,19 @@ private fun panelWidth(state: EditorUiState) = when {
     state.cropMode -> 132.dp
     state.tab == EditorTab.ADJUST -> 200.dp
     state.tab == EditorTab.COLOR -> 270.dp
+    state.tab == EditorTab.FILTERS || state.tab == EditorTab.EFFECTS -> 200.dp
     else -> 132.dp
 }
 
 @Composable
 private fun TabSwitch(tab: EditorTab, onSelect: (EditorTab) -> Unit, vertical: Boolean) {
-    val tabs = listOf(EditorTab.EDIT to "Edit", EditorTab.ADJUST to "Adjust", EditorTab.COLOR to "Color")
+    val tabs = listOf(
+        EditorTab.EDIT to "Edit",
+        EditorTab.ADJUST to "Adjust",
+        EditorTab.COLOR to "Color",
+        EditorTab.FILTERS to "Filters",
+        EditorTab.EFFECTS to "Effects",
+    )
 
     @Composable
     fun chip(t: EditorTab, label: String, m: Modifier) = FilterChip(
@@ -294,8 +303,8 @@ private fun TabSwitch(tab: EditorTab, onSelect: (EditorTab) -> Unit, vertical: B
     if (vertical) {
         tabs.forEach { chip(it.first, it.second, Modifier.fillMaxWidth()) }
     } else {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            tabs.forEach { chip(it.first, it.second, Modifier.weight(1f)) }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(tabs, key = { it.first.name }) { chip(it.first, it.second, Modifier) }
         }
     }
 }

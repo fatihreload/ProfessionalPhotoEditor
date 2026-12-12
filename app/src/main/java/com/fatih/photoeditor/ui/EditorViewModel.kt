@@ -16,6 +16,7 @@ import com.fatih.photoeditor.domain.CropMath
 import com.fatih.photoeditor.domain.CropRect
 import com.fatih.photoeditor.domain.CurveChannel
 import com.fatih.photoeditor.domain.EditParams
+import com.fatih.photoeditor.domain.EffectParam
 import com.fatih.photoeditor.domain.HistoryState
 import com.fatih.photoeditor.domain.HslBand
 import com.fatih.photoeditor.domain.HslMode
@@ -23,6 +24,7 @@ import com.fatih.photoeditor.domain.TonalRange
 import com.fatih.photoeditor.engine.AdjustmentEngine
 import com.fatih.photoeditor.engine.BuiltInLuts
 import com.fatih.photoeditor.engine.CubeParser
+import com.fatih.photoeditor.engine.Filters
 import com.fatih.photoeditor.engine.ImageLoader
 import com.fatih.photoeditor.engine.ImageProcessor
 import com.fatih.photoeditor.engine.Lut3D
@@ -33,6 +35,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,7 +48,7 @@ import kotlin.math.roundToInt
 
 enum class Screen { HOME, GALLERY, EDITOR }
 
-enum class EditorTab { EDIT, ADJUST, COLOR }
+enum class EditorTab { EDIT, ADJUST, COLOR, FILTERS, EFFECTS }
 
 enum class ColorSection(val label: String) {
     HSL("HSL"), CURVES("Curves"), WHEELS("Wheels"), BALANCE("Balance"), LUT("LUT")
@@ -81,6 +84,9 @@ data class EditorUiState(
     val hslMode: HslMode = HslMode.HUE,
     val curveChannel: CurveChannel = CurveChannel.RGB,
     val wheelRange: TonalRange = TonalRange.SHADOWS,
+    val selectedEffect: EffectParam = EffectParam.CLARITY,
+    /** Small preview per filter id ("none" = original) for the filter strip. */
+    val filterThumbs: Map<String, Bitmap> = emptyMap(),
     val luts: List<LutEntry> = BuiltInLuts.all.map { LutEntry(it.id, it.name) },
     /** Params being changed by a slider/gesture that is still in progress (not yet in history). */
     val liveParams: EditParams? = null,
@@ -122,7 +128,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
         val job = currentCoroutineContext()[Job]
         val out = try {
-            AdjustmentEngine.apply(base, req.params.adjust, req.params.grade, req.lut) { job?.isActive == false }
+            AdjustmentEngine.apply(base, req.params, req.lut, req.params.crop) { job?.isActive == false }
         } catch (e: OutOfMemoryError) {
             null
         }
@@ -179,7 +185,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 screen = Screen.HOME, preview = null, sourceUri = null, cropMode = false,
                 confirmExit = false, export = ExportState.Hidden, savedParams = null,
                 history = HistoryState(present = EditParams()),
-                adjusted = null, liveParams = null, tab = EditorTab.EDIT,
+                adjusted = null, liveParams = null, tab = EditorTab.EDIT, filterThumbs = emptyMap(),
             )
         }
     }
@@ -224,10 +230,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 requestRender(full = true)
+                rebuildThumbs()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                _state.update { it.copy(loading = false, message = "Unable to open image: ${e.message ?: "unsupported format or inaccessible file"}") }
+                _state.update { it.copy(loading = false, message = "Unable to open this image. Try a JPEG, PNG or WebP photo.") }
             }
         }
     }
@@ -262,6 +269,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 adjusted = if (orientChanged) null else s.adjusted,
             )
             requestRender(full = true)
+            if (orientChanged) rebuildThumbs()
         } catch (e: OutOfMemoryError) {
             showMessage("Not enough memory to update the preview.")
         }
@@ -336,6 +344,43 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // ---------- Stage 4: filters & effects ----------
+    private var thumbJob: Job? = null
+
+    fun selectEffect(p: EffectParam) = _state.update { it.copy(selectedEffect = p) }
+
+    fun setEffect(p: EffectParam, value: Float) {
+        val v = value.roundToInt().toFloat().coerceIn(p.min, p.max)
+        updateLive { it.copy(effects = it.effects.with(p, v)) }
+    }
+
+    /** null = no filter. Selecting a filter resets its intensity to 100%. */
+    fun selectFilter(id: String?) = applyNow { it.copy(filterId = id, filterIntensity = 100f) }
+
+    private fun rebuildThumbs() {
+        val base = _state.value.preview ?: return
+        thumbJob?.cancel()
+        thumbJob = viewModelScope.launch(Dispatchers.Default) {
+            try {
+                val k = THUMB_MAX_SIDE.toFloat() / maxOf(base.width, base.height)
+                val small = Bitmap.createScaledBitmap(
+                    base, (base.width * k).roundToInt().coerceAtLeast(1), (base.height * k).roundToInt().coerceAtLeast(1), true,
+                )
+                val map = LinkedHashMap<String, Bitmap>()
+                map["none"] = small
+                for (f in Filters.all) {
+                    ensureActive()
+                    AdjustmentEngine.apply(small, EditParams(filterId = f.id), null)?.let { map[f.id] = it }
+                }
+                _state.update { it.copy(filterThumbs = map) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // thumbnails are cosmetic; ignore failures
+            }
+        }
+    }
+
     // ---------- crop ----------
     fun startCrop() = _state.update {
         it.copy(cropMode = true, cropDraft = it.params.crop, cropAspect = AspectOption.FREE)
@@ -397,6 +442,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     companion object {
         private const val PREVIEW_MAX_SIDE = 2048
         private const val PROXY_MAX_SIDE = 1024
+        private const val THUMB_MAX_SIDE = 144
         private const val MAX_LUT_BYTES = 40 * 1024 * 1024
     }
 }

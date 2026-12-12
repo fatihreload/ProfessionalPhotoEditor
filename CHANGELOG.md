@@ -1,10 +1,20 @@
-## 0.3.1 - Gallery import compatibility
-- Expanded the in-app gallery to include all image MIME types indexed by Android MediaStore, not only JPEG/PNG/WebP.
-- Added Android ImageDecoder support (Android 9+) for HEIF/HEIC/AVIF and other OS-supported image formats, with BitmapFactory fallback for Android 8 and provider compatibility.
-- Kept EXIF orientation handling for the legacy decoder and retained memory-aware preview downsampling.
-- Improved the import error message so the underlying decoding/access problem is visible.
-
 # Changelog
+
+## Stage 4 – Filters and Effects (0.4.0-stage4)
+
+Added
+- **Filters** tab: 19 looks (Cinematic, Teal & Orange, Portrait Soft/Warm, Vintage, Faded Vintage, Film Warm/Cool,
+  Black & White x3, Landscape, HDR, Warm, Cool, Matte, Pro Clean/Punch/Moody) with live thumbnails of your photo
+  and an Intensity slider. Each look = procedural 3D LUT + optional effects, both scaled by intensity.
+- **Effects** tab: Clarity, Texture, Dehaze, Sharpness, Noise reduction, Vignette, Grain.
+  Radii scale with image size so preview and full-resolution export match; vignette follows the crop frame.
+- `EditParams.effects / filterId / filterIntensity` (non-destructive, in undo/redo/reset/export).
+- Engine: `Filters`, `EffectsMath` (box-blur based unsharp masks, edge-aware noise reduction, dark-channel dehaze), second LUT stage in `AdjustmentMath`.
+- `AdjustmentEngine.apply(src, params, lut, frame)` is now the single entry point for preview and export.
+- Tests: EffectsMathTest, FiltersTest, EffectsTest.
+
+Changed
+- Editor tabs are now scrollable (Edit, Adjust, Color, Filters, Effects).
 
 ## Stage 3 – Advanced Color Grading (0.3.0-stage3)
 
